@@ -1,0 +1,23 @@
+# vLLM Inference Module (CUDA Driver 13.0+)
+#
+# 실행 환경
+#   NVIDIA Driver   R580 이상 (nvidia-smi에 "CUDA Version: 13.x" 표시)
+#   CUDA Toolkit    상관없음 (CUDA 런타임은 PyTorch·vLLM 휠에 들어 있다)
+#   GPU             compute capability 7.5 이상 (T4, A100, L40S, H100, B200 등). V100(7.0) 이하는 CUDA 13 미지원
+#   OS / Python     Linux x86_64·aarch64, Python 3.11~3.14 (vLLM 0.35.0 요구사항)
+#
+# vLLM 0.35.0의 PyPI 휠은 CUDA 13.0으로 빌드되어 있고, torch==2.14.0(PyPI 기본 빌드 = CUDA 13.0)을 정확히 고정한다.
+# 따라서 별도의 --extra-index-url 없이 설치하면 된다. vLLM 0.32.0이 CUDA 12.9 휠을 제공한 마지막 버전이다.
+#
+# 설치
+#   conda create -n vllm-cu13 python=3.12 -y
+#   conda activate vllm-cu13
+#   pip install -r requirements.txt
+#
+# 확인
+#   nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv                              # 드라이버 580+, compute_cap 7.5+
+#   python -c "import torch, vllm; print(torch.__version__, torch.version.cuda, vllm.__version__)"   # 2.14.0 13.0 0.35.0
+#
+# 이 모듈(vllm_cuda13.py, utils/)은 vllm 외에 추가 패키지를 쓰지 않는다.
+
+vllm==0.35.0
