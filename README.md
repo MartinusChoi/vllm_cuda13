@@ -1,8 +1,8 @@
-# vLLM Inference Module (CUDA Driver 13.0+)
+# vllm_cuda13: vLLM Inference Module (CUDA Driver 13.0+)
 
 CUDA 13 드라이버가 설치된 GPU 노드에서 여러 실험이 함께 쓰는 vLLM 오프라인 추론 모듈입니다.
-모델을 한 번 GPU에 올려 두고, 대화나 프롬프트를 배치로 넘기면 입력 순서대로 결과를 돌려줍니다.
-CUDA 12.x 드라이버 노드에서는 이 모듈이 동작하지 않으므로 별도 모듈을 사용하세요.
+모델을 한 번 GPU에 올려 두고 대화를 배치로 넘기면, 입력 순서대로 답변과 추론 과정, 토큰 수를 정리해 돌려줍니다.
+CUDA 12.x 드라이버 노드에서는 동작하지 않으므로 별도 모듈을 사용하세요.
 
 ## 요구 환경
 
@@ -13,16 +13,17 @@ CUDA 12.x 드라이버 노드에서는 이 모듈이 동작하지 않으므로 �
 | OS / Python | Linux, Python 3.11–3.14 |
 | 패키지 | `vllm==0.35.0` (CUDA 13.0용 torch 2.14.0이 함께 설치됨) |
 
-서버의 CUDA Toolkit(`nvcc`) 버전은 상관없습니다. CUDA 런타임은 pip 패키지에 들어 있습니다.
+CUDA 런타임은 pip 패키지에 들어 있습니다. 그래서 서버의 CUDA Toolkit(`nvcc`)은 필요 없고, 버전도 상관없습니다.
 
 ## 구성
 
 | 파일 | 내용 |
 |---|---|
-| `vllm_cuda13.py` | 추론 클래스 `VLLMInference` |
-| `utils/settings.py` | 기본값: 모델 캐시 경로, sampling 기본값, thinking 모드 기본값, 모드별 preset |
-| `utils/normalize.py` | 메시지 객체를 vLLM 입력 형식(`{"role", "content"}` dict)으로 변환 |
-| `utils/output.py` | 결과 타입 `InferenceOutput` |
+| `inference_module.py` | 추론 클래스 `VLLMInferenceModule` |
+| `utils/settings.py` | 기본 모델, 최대 길이, thinking 모드별 sampling 값 |
+| `utils/build.py` | vLLM 엔진(`vllm.LLM`) 생성 |
+| `utils/env.py` | GPU 사용 가능 여부 확인 |
+| `utils/parse.py` | 생성 결과를 dict로 정리하고 `<think>` 블록 분리 |
 
 ## 설치
 
@@ -33,99 +34,130 @@ pip install -r requirements.txt
 
 # 노드 확인: driver_version 580 이상, compute_cap 7.5 이상
 nvidia-smi --query-gpu=name,compute_cap,driver_version --format=csv
-# 설치 확인: 2.14.0 13.0 0.35.0
-python -c "import torch, vllm; print(torch.__version__, torch.version.cuda, vllm.__version__)"
 ```
 
-## 실험 프로젝트에서 가져다 쓰기
+### FlashInfer 커널 준비 (권장)
 
-`vllm_cuda13.py`가 `utils` 패키지를 import하므로, 이 폴더를 통째로 `sys.path`에 추가해서 씁니다.
+vLLM은 top-k/top-p sampling에 FlashInfer 커널을 씁니다. 미리 컴파일된 커널이 없으면 실행할 때 서버의 `nvcc`로 직접 컴파일하는데, 서버의 `nvcc`가 오래된 버전이면 `nvcc fatal : Unknown option '--compress-mode=size'` 오류로 엔진 생성이 실패합니다. 둘 중 하나를 해 두세요.
+
+```bash
+# (1) 미리 컴파일된 커널 설치: 로그인 노드에서 한 번만 실행 (GPU 불필요)
+FLASHINFER_DISABLE_VERSION_CHECK=1 python -m flashinfer download-kernels
+python -m pip list | grep -i flashinfer     # flashinfer-jit-cache가 vllm과 같은 버전(0.7.6.post1)인지 확인
+
+# (2) 또는 실행할 때 FlashInfer sampler를 끄기 (Triton 커널로 대체되며, 결과 분포는 같음)
+VLLM_USE_FLASHINFER_SAMPLER=0 python your_script.py
+```
+
+`vllm download-kernels` 명령은 GPU가 없는 노드에서는 실패합니다. 그래서 (1)에서는 같은 일을 하는 `python -m flashinfer download-kernels`를 직접 실행합니다.
+
+## 실험 프로젝트에 추가
+
+이 저장소를 실험 프로젝트 안에 `vllm_cuda13`라는 이름으로 넣고 패키지로 import합니다.
+
+```bash
+cd /path/to/your-experiment
+git submodule add https://github.com/MartinusChoi/vllm_cuda13.git vllm_cuda13
+# 또는: git clone https://github.com/MartinusChoi/vllm_cuda13.git vllm_cuda13
+
+git submodule update --remote vllm_cuda13      # 모듈 최신 버전 받기 (submodule로 추가한 경우)
+```
 
 ```python
-import sys
-sys.path.insert(0, "/path/to/vllm-for-cuda-13+")
-
-from vllm_cuda13 import VLLMInference
-from utils.output import InferenceOutput   # 타입 힌트가 필요할 때
+from vllm_cuda13.inference_module import VLLMInferenceModule
 ```
-
-실험 프로젝트에도 `utils` 패키지가 있으면 이름이 겹쳐 둘 중 하나를 불러오지 못합니다(아래 "알려진 제약" 참고).
 
 ## 사용법
 
 ```python
-from dataclasses import dataclass
-
-@dataclass
-class Message:          # role, content 속성만 있으면 어떤 객체든 됩니다
-    role: str
-    content: str
+from vllm_cuda13.inference_module import VLLMInferenceModule
 
 if __name__ == "__main__":   # vLLM은 엔진을 별도 프로세스로 띄우므로 main 가드 안에서 생성
-    llm = VLLMInference(model="Qwen/Qwen3-8B", max_model_len=32768)
+    module = VLLMInferenceModule(model="Qwen/Qwen3-8B", max_model_len=8192)
+
+    system = {"role": "system", "content": "You are a helpful assistant. Answer concisely."}
 
     # 대화 단건
-    out = llm.chat([
-        Message("system", "You are a helpful assistant."),
-        Message("user", "1+1은?"),
-    ])
-    print(out.content, out.finish_reason, out.output_tokens)
+    result = module.chat([system, {"role": "user", "content": "대한민국의 수도는 어디야?"}])
+    print(result["answer"], result["finish_reason"], result["output_tokens"])
 
-    # 대화 배치: 한 번의 호출로 추론하고 입력 순서대로 반환. sampling 인자는 이번 호출에만 적용
-    outs = llm.chat_batch(trajectories, enable_thinking=True, temperature=0.6, max_tokens=8192)
-
-    # Chat Template 없는 텍스트 이어쓰기
-    outs = llm.complete_batch(["The capital of France is"], max_tokens=16)
-
-    llm.close()   # 또는 with VLLMInference(...) as llm: 로 사용
+    # 대화 배치: llm.chat 한 번으로 생성하고 입력 순서대로 반환
+    conversations = [
+        [system, {"role": "user", "content": "17 * 23을 계산해줘."}],
+        [
+            system,
+            {"role": "user", "content": "사과가 3개 있어."},
+            {"role": "assistant", "content": "네, 사과가 3개 있군요."},
+            {"role": "user", "content": "2개를 먹으면 몇 개 남아?"},
+        ],
+    ]
+    for result in module.chat_batch(conversations, enable_thinking=True):
+        print(result["reasoning"], result["answer"], result["truncated"])
 ```
 
 ### 메서드
 
-| 메서드 | 입력 | 설명 |
+| 메서드 | 입력 | 반환 |
 |---|---|---|
-| `chat(trajectory, **kwargs)` | 메시지 리스트 1개 | `chat_batch`에 1개짜리 배치로 넘깁니다 |
-| `chat_batch(trajectories, enable_thinking=, chat_template_kwargs=, **kwargs)` | 메시지 리스트의 리스트 | 모델의 Chat Template을 적용해 `LLM.chat`을 한 번 호출합니다 |
-| `complete_batch(prompts, **kwargs)` | 문자열 리스트 | Chat Template 없이 `LLM.generate`를 한 번 호출합니다 |
-| `close()` | | 엔진을 내리고 GPU 메모리를 반환합니다 |
+| `VLLMInferenceModule(model, max_model_len)` | 모델 ID 또는 로컬 경로, 최대 길이(입력 + 출력 토큰) | GPU 확인 후 모델을 GPU에 올림 |
+| `chat(conversation, enable_thinking=False)` | 메시지 dict 리스트 1개 | 결과 dict 1개 |
+| `chat_batch(conversations, enable_thinking=False)` | 메시지 dict 리스트의 리스트 | 결과 dict 리스트 (입력 순서) |
 
-`**kwargs`에는 `temperature`, `top_p`, `top_k`, `max_tokens`, `stop`, `seed` 등 vLLM `SamplingParams` 인자를 넘깁니다.
+메시지는 `{"role": "system" | "user" | "assistant", "content": str}` 형식입니다.
 
-### 결과 `InferenceOutput`
+### 결과 dict
 
-| 필드 | 내용 |
+| 키 | 내용 |
 |---|---|
-| `content` | 최종 답변. chat 경로에서는 `<think>...</think>` 블록을 뺀 부분 |
-| `raw_content` | 모델이 생성한 원문 (추론 과정 포함) |
-| `finish_reason` | `"stop"`, `"length"` 등. `truncated` 속성은 `"length"`일 때 True |
+| `answer` | 최종 답변. `<think>...</think>` 블록을 뺀 부분 |
+| `reasoning` | `<think>` 안의 추론 과정. think 블록이 없으면 `None` |
+| `finish_reason` | `"stop"`(정상 종료) 또는 `"length"`(`max_tokens` 도달) |
+| `truncated` | `finish_reason == "length"`인지 여부 |
 | `input_tokens` / `output_tokens` | 입력 토큰 수 / 생성 토큰 수 (think 토큰 포함) |
-| `sampling_params` | 이번 요청에 실제로 쓴 sampling 값 |
-| `enable_thinking` | 이번 요청에 적용한 thinking 모드 (`complete_batch`는 None) |
+| `raw` | 모델이 생성한 원문 |
 
-think 블록 분리는 출력 내용을 보고 판단합니다. 출력에 `</think>`가 없으면 `content`와 `raw_content`가 같습니다.
-`</think>` 없이 `max_tokens`에 걸려 잘린 thinking 출력은 `content`가 빈 문자열입니다.
+`</think>` 없이 `max_tokens`에 걸려 잘린 출력은 생각하다 끊긴 것으로 보고 `answer`를 빈 문자열로 둡니다.
 
-### 설정
+### 설정 바꾸기
 
-- **Sampling 값 결정 순서**: thinking 모드별 preset(`SAMPLING_PRESETS`) → 생성자의 `default_temperature`, `default_top_p`, `default_max_tokens` → 호출 시 인자 순서로 덮어씁니다.
-  - 생성자 기본값은 `utils/settings.py`에서 가져옵니다. 현재는 `temperature=0.0`, `top_p=1.0`, `max_tokens=2048`이므로 모드와 관계없이 greedy decoding입니다.
-  - 모드별 preset(예: thinking 모드의 `temperature=0.6`, `max_tokens=16384`)을 쓰려면 생성자에 `default_temperature=None`처럼 None을 넘기세요.
-- **Thinking 모드**: `enable_thinking=True/False`를 Chat Template에 넘깁니다(Qwen3 등).
-  - 생략하면 생성자의 `default_enable_thinking`을 씁니다. 현재 기본값은 False입니다.
-  - None을 주면 템플릿에 넘기지 않습니다.
-  - 그 밖의 템플릿 인자는 `chat_template_kwargs=`로 넘깁니다(예: gpt-oss의 `reasoning_effort`).
-- **추가 엔진 인자**: `engine_kwargs={"enforce_eager": True, "max_num_seqs": 64, "quantization": "fp8"}`처럼 `vllm.LLM`에 그대로 전달합니다.
-- **여러 GPU**: `tensor_parallel_size`로 모델을 여러 GPU에 나눠 올립니다.
+- **모델, 최대 길이**: 생성자 인자로 넘기거나 `utils/settings.py`의 `MODEL`, `MAX_MODEL_LEN` 기본값을 바꿉니다.
+- **Sampling 값**: `utils/settings.py`의 `SAMPLING`에 정의되어 있고, `enable_thinking`에 따라 골라집니다. 호출할 때 바꾸는 인자는 없습니다.
 
-### 효율적으로 쓰기
+  | `enable_thinking` | temperature | top_p | max_tokens |
+  |---|---|---|---|
+  | `True` | 0.6 | 0.95 | 4096 |
+  | `False` | 0.7 | 0.8 | 512 |
+
+- **GPU 메모리 비율, GPU 수, prefix caching, seed**: `utils/build.py`의 `build_backbone` 기본값을 바꿉니다. 기본값은 `gpu_memory_utilization=0.90`, `tensor_parallel_size=1`, `enable_prefix_caching=True`, `seed=42`입니다.
+
+## Slurm에서 실행
+
+```bash
+#!/bin/bash
+#SBATCH --job-name=vllm-test
+#SBATCH --time=01:00:00
+#SBATCH --gres=gpu:1
+#SBATCH -c 8
+#SBATCH --mem=64G
+
+nvidia-smi
+
+source "$(conda info --base)/etc/profile.d/conda.sh"
+conda activate {your-env}
+
+python your_script.py
+# FlashInfer 커널을 설치하지 않았다면: VLLM_USE_FLASHINFER_SAMPLER=0 python your_script.py
+```
+
+- 메모리를 보장받으려면 GPU가 비어 있는 노드에서 실행하세요. vLLM은 시작할 때 GPU VRAM의 `gpu_memory_utilization` 비율(기본 90%)을 미리 잡습니다.
+- 엔진 생성 실패 메시지(`Engine core initialization failed`)에는 원인이 나오지 않습니다. 실제 원인은 그 위에 찍힌 `(EngineCore pid=...)` 로그의 첫 `ERROR`/`Traceback` 부분에 있습니다.
+
+## 효율적으로 쓰기
 
 - 대화를 하나씩 `chat()`으로 반복 호출하지 말고, 모아서 `chat_batch()`로 한 번에 넘기세요. vLLM이 받은 요청을 continuous batching으로 함께 처리합니다.
-- 엔진은 프로세스당 하나만 만들어 공유하세요. 생성할 때 모델 가중치를 GPU에 올리고, `gpu_memory_utilization` 비율만큼 VRAM을 미리 잡습니다.
-- system prompt나 few-shot처럼 앞부분이 같은 입력은 prefix caching(기본으로 켜짐)으로 계산을 재사용합니다.
+- 엔진은 프로세스당 하나만 만들어 공유하세요. 모델 로드와 torch.compile에 수십 초가 걸립니다.
+- system prompt나 few-shot처럼 앞부분이 같은 입력은 prefix caching으로 계산을 재사용합니다.
 
 ## 알려진 제약
 
-- **배치 단위 실패**: 프롬프트 길이를 미리 검사하지 않습니다. 배치 안에 `max_model_len`을 넘는 프롬프트가 하나라도 있으면 vLLM이 배치 전체를 거절하고 예외를 그대로 올립니다.
-- **후보 1개만 반환**: `n > 1`로 여러 후보를 생성해도 첫 번째만 반환합니다.
-- **메시지 형식**: 메시지는 `role`, `content` 속성을 가진 객체여야 합니다. 현재 `normalize_messages`는 dict 메시지를 처리하지 않습니다.
-- **`utils` 이름 충돌**: 이 모듈의 `utils`에는 `__init__.py`가 없습니다. 그래서 실험 프로젝트에 `__init__.py`가 있는 `utils` 패키지가 있으면 `sys.path` 순서와 관계없이 그쪽이 먼저 잡히고, `from utils.settings import ...`가 실패합니다.
+- **배치 단위 실패**: 배치 안에 `max_model_len`을 넘는 프롬프트가 하나라도 있으면 vLLM이 배치 전체를 거절합니다.
