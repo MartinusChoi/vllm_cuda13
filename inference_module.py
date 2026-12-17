@@ -3,7 +3,7 @@ CUDA 13.0 환경 vLLM Inference Module (CUDA 13+ 노드, vllm==0.35.0)
 
     0. GPU 확인       : torch가 CUDA를 쓸 수 있는지 먼저 확인한다
     1. Backbone 생성  : vllm.LLM으로 모델을 GPU에 올린다
-    2. 입력 형식 맞추기 : 대화를 {"role", "content"} 메시지 리스트로 만들고
+    2. 입력 형식 맞추기 : 대화를 {"role", "content"} 메시지 리스트로 만든다
     3. 답변 생성       : SamplingParams를 정하고 llm.chat으로 여러 대화를 한 번에 생성한다
     4. 답변 파싱       : RequestOutput에서 텍스트·토큰 수·종료 이유를 꺼내고 <think> 블록을 분리한다
 """
@@ -61,7 +61,7 @@ class VLLMInferenceModule:
         outputs = self.llm.chat(
             conversations,
             sampling_params=sampling_params,
-            use_tqdm=True,
+            use_tqdm=False,
             chat_template_kwargs={"enable_thinking": enable_thinking}
         )
         results = [output_parse(output) for output in outputs]
