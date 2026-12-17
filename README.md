@@ -126,7 +126,7 @@ if __name__ == "__main__":   # vLLM은 엔진을 별도 프로세스로 띄우�
   | `enable_thinking` | temperature | top_p | max_tokens |
   |---|---|---|---|
   | `True` | 0.6 | 0.95 | 4096 |
-  | `False` | 0.7 | 0.8 | 512 |
+  | `False` | 0.0 (greedy) | 1.0 | 512 |
 
 - **GPU 메모리 비율, GPU 수, prefix caching, seed**: `utils/build.py`의 `build_backbone` 기본값을 바꿉니다. 기본값은 `gpu_memory_utilization=0.90`, `tensor_parallel_size=1`, `enable_prefix_caching=True`, `seed=42`입니다.
 
